@@ -277,10 +277,17 @@ GType gst_test_device_provider_monitor_get_type (void);
 G_DEFINE_TYPE (GstTestDeviceProviderMonitor, gst_test_device_provider_monitor,
     GST_TYPE_DEVICE_PROVIDER);
 
+static gboolean fail_start;
+
 static gboolean
 gst_test_device_provider_monitor_start (GstDeviceProvider * monitor)
 {
-  GList *devices = gst_test_device_provider_probe (monitor);
+  GList *devices;
+
+  if (fail_start)
+    return FALSE;
+
+  devices = gst_test_device_provider_probe (monitor);
 
   for (GList * iter = devices; iter; iter = iter->next) {
     gst_device_provider_device_add (monitor, GST_DEVICE (iter->data));
@@ -422,6 +429,140 @@ GST_START_TEST (test_device_provider_monitor)
 
 GST_END_TEST;
 
+
+static gint started_messages;
+
+static GstBusSyncReply
+delay_started (GstBus * bus, GstMessage * message, gpointer user_data)
+{
+  if (GST_MESSAGE_TYPE (message) == GST_MESSAGE_DEVICE_MONITOR_STARTED) {
+    g_atomic_int_inc (&started_messages);
+    g_usleep (G_USEC_PER_SEC / 5);
+  }
+  return GST_BUS_PASS;
+}
+
+/* A monitor stopped while its thread is posting DEVICE_MONITOR_STARTED must
+ * not leave that message for its next start */
+GST_START_TEST (test_device_monitor_stop_while_started_is_posted)
+{
+  GstDeviceMonitor *mon;
+  GstMessage *msg;
+  GstBus *bus;
+  gint i;
+
+  register_test_device_provider_monitor ();
+
+  mon = gst_device_monitor_new ();
+  ck_assert (gst_device_monitor_add_filter (mon, "Test4", NULL) > 0);
+  bus = gst_device_monitor_get_bus (mon);
+
+  g_atomic_int_set (&started_messages, 0);
+  gst_bus_set_sync_handler (bus, delay_started, NULL, NULL);
+  ck_assert (gst_device_monitor_start (mon));
+  while (g_atomic_int_get (&started_messages) == 0)
+    g_usleep (1000);
+  gst_device_monitor_stop (mon);
+  gst_bus_set_sync_handler (bus, NULL, NULL, NULL);
+
+  ck_assert (gst_device_monitor_start (mon));
+  for (i = 0; i < 2; i++) {
+    msg = gst_bus_timed_pop (bus, GST_CLOCK_TIME_NONE);
+    ck_assert_int_eq (GST_MESSAGE_TYPE (msg), GST_MESSAGE_DEVICE_ADDED);
+    gst_message_unref (msg);
+  }
+  msg = gst_bus_timed_pop (bus, GST_CLOCK_TIME_NONE);
+  ck_assert_int_eq (GST_MESSAGE_TYPE (msg), GST_MESSAGE_DEVICE_MONITOR_STARTED);
+  gst_message_unref (msg);
+  msg = gst_bus_timed_pop (bus, GST_SECOND / 2);
+  ck_assert_ptr_eq (msg, NULL);
+
+  gst_device_monitor_stop (mon);
+  gst_object_unref (bus);
+  gst_object_unref (mon);
+}
+
+GST_END_TEST;
+
+static GstBusSyncReply
+stop_on_started (GstBus * bus, GstMessage * message, GstDeviceMonitor * mon)
+{
+  if (GST_MESSAGE_TYPE (message) == GST_MESSAGE_DEVICE_MONITOR_STARTED) {
+    gst_device_monitor_stop (mon);
+    g_atomic_int_inc (&started_messages);
+  }
+  return GST_BUS_PASS;
+}
+
+/* A monitor can be stopped by the handler of its DEVICE_MONITOR_STARTED, in
+ * the thread that posts it */
+GST_START_TEST (test_device_monitor_stop_in_started_handler)
+{
+  GstDeviceMonitor *mon;
+  GstBus *bus;
+
+  register_test_device_provider_monitor ();
+
+  mon = gst_device_monitor_new ();
+  ck_assert (gst_device_monitor_add_filter (mon, "Test4", NULL) > 0);
+  bus = gst_device_monitor_get_bus (mon);
+
+  g_atomic_int_set (&started_messages, 0);
+  gst_bus_set_sync_handler (bus, (GstBusSyncHandler) stop_on_started, mon,
+      NULL);
+  ck_assert (gst_device_monitor_start (mon));
+  while (g_atomic_int_get (&started_messages) == 0)
+    g_usleep (1000);
+  gst_bus_set_sync_handler (bus, NULL, NULL, NULL);
+
+  gst_object_unref (bus);
+  gst_object_unref (mon);
+}
+
+GST_END_TEST;
+
+/* A monitor none of whose providers started can be started again, also while
+ * its thread is posting DEVICE_MONITOR_STARTED: each start has its message */
+GST_START_TEST (test_device_monitor_restart_after_failure)
+{
+  GstDeviceMonitor *mon;
+  GstMessage *msg;
+  GstBus *bus;
+  gboolean success;
+  gint i;
+
+  fail_start = TRUE;
+  register_test_device_provider_monitor ();
+
+  mon = gst_device_monitor_new ();
+  ck_assert (gst_device_monitor_add_filter (mon, "Test4", NULL) > 0);
+  bus = gst_device_monitor_get_bus (mon);
+
+  g_atomic_int_set (&started_messages, 0);
+  gst_bus_set_sync_handler (bus, delay_started, NULL, NULL);
+  ck_assert (gst_device_monitor_start (mon));
+  while (g_atomic_int_get (&started_messages) == 0)
+    g_usleep (1000);
+  ck_assert (gst_device_monitor_start (mon));
+
+  for (i = 0; i < 2; i++) {
+    msg = gst_bus_timed_pop (bus, GST_CLOCK_TIME_NONE);
+    ck_assert_int_eq (GST_MESSAGE_TYPE (msg),
+        GST_MESSAGE_DEVICE_MONITOR_STARTED);
+    gst_message_parse_device_monitor_started (msg, &success);
+    ck_assert (!success);
+    gst_message_unref (msg);
+  }
+  ck_assert_int_eq (g_atomic_int_get (&started_messages), 2);
+
+  gst_bus_set_sync_handler (bus, NULL, NULL, NULL);
+  gst_device_monitor_stop (mon);
+  gst_object_unref (bus);
+  gst_object_unref (mon);
+  fail_start = FALSE;
+}
+
+GST_END_TEST;
 
 GST_START_TEST (test_device_monitor)
 {
@@ -582,6 +723,9 @@ gst_device_suite (void)
   tcase_add_test (tc_chain, test_device_provider);
   tcase_add_test (tc_chain, test_device_provider_monitor);
   tcase_add_test (tc_chain, test_device_monitor);
+  tcase_add_test (tc_chain, test_device_monitor_stop_while_started_is_posted);
+  tcase_add_test (tc_chain, test_device_monitor_stop_in_started_handler);
+  tcase_add_test (tc_chain, test_device_monitor_restart_after_failure);
 
   return s;
 }

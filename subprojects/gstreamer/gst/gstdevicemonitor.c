@@ -104,6 +104,9 @@ GST_DEBUG_CATEGORY_STATIC (devicemonitor_debug);
 struct _GstDeviceMonitorPrivate
 {
   gboolean started;
+  /* TRUE until start_thread has started the providers: start_thread itself is
+   * there until it has posted its message */
+  gboolean starting;
   GThread *start_thread;
   GCond started_cond;
 
@@ -328,6 +331,7 @@ gst_device_monitor_init (GstDeviceMonitor * self)
       (GDestroyNotify) device_filter_free);
   self->priv->started_providers = NULL;
   self->priv->started = FALSE;
+  self->priv->starting = FALSE;
   self->priv->start_thread = NULL;
   g_cond_init (&self->priv->started_cond);
 
@@ -427,7 +431,7 @@ gst_device_monitor_get_devices (GstDeviceMonitor * monitor)
 
   GST_OBJECT_LOCK (monitor);
 
-  while (monitor->priv->start_thread != NULL) {
+  while (monitor->priv->starting) {
     g_cond_wait (&monitor->priv->started_cond, GST_OBJECT_GET_LOCK (monitor));
   }
 
@@ -567,7 +571,7 @@ monitor_thread_func (gpointer data)
     monitor->priv->started = FALSE;
   }
 
-  g_clear_pointer (&monitor->priv->start_thread, g_thread_unref);
+  monitor->priv->starting = FALSE;
   g_cond_broadcast (&monitor->priv->started_cond);
   GST_OBJECT_UNLOCK (monitor);
 
@@ -575,6 +579,16 @@ done:
   gst_bus_post (monitor->priv->bus,
       gst_message_new_device_monitor_started (GST_OBJECT (monitor),
           started != NULL));
+
+  /* Only now, so that a _stop() before the message was posted waits for it:
+   * it would be in the bus of the next _start() otherwise. Not there anymore
+   * if we were stopped. */
+  GST_OBJECT_LOCK (monitor);
+  if (monitor->priv->start_thread == g_thread_self ()) {
+    g_clear_pointer (&monitor->priv->start_thread, g_thread_unref);
+    g_cond_broadcast (&monitor->priv->started_cond);
+  }
+  GST_OBJECT_UNLOCK (monitor);
   gst_object_unref (monitor);
 
   return NULL;
@@ -633,6 +647,13 @@ gst_device_monitor_start (GstDeviceMonitor * monitor)
     return FALSE;
   }
 
+  /* A thread that could start no provider may still be posting its message */
+  while (monitor->priv->start_thread != NULL
+      && monitor->priv->start_thread != g_thread_self ()) {
+    g_cond_wait (&monitor->priv->started_cond, GST_OBJECT_GET_LOCK (monitor));
+  }
+  g_clear_pointer (&monitor->priv->start_thread, g_thread_unref);
+
   monitor->priv->start_thread = g_thread_try_new ("gst_device_monitor_start",
       monitor_thread_func, monitor, NULL);
 
@@ -641,6 +662,7 @@ gst_device_monitor_start (GstDeviceMonitor * monitor)
     gst_object_ref (monitor);
 
     monitor->priv->started = TRUE;
+    monitor->priv->starting = TRUE;
     gst_bus_set_flushing (monitor->priv->bus, FALSE);
   }
 
@@ -678,15 +700,21 @@ gst_device_monitor_stop (GstDeviceMonitor * monitor)
   monitor->priv->started_providers = NULL;
   /* This will cancel monitor_thread_func() if it is running */
   monitor->priv->started = FALSE;
+  monitor->priv->starting = FALSE;
   /* Steal GThread reference from the monitor */
   thread = monitor->priv->start_thread;
   monitor->priv->start_thread = NULL;
   g_cond_broadcast (&monitor->priv->started_cond);
   GST_OBJECT_UNLOCK (monitor);
 
-  if (thread != NULL) {
+  if (thread == g_thread_self ()) {
+    /* Called from a sync handler of the thread's own message */
+    g_thread_unref (thread);
+  } else if (thread != NULL) {
     /* Thread has been cancelled above, so this join should return quickly */
     g_thread_join (thread);
+    /* What it posted while the bus was set to flushing */
+    gst_bus_set_flushing (monitor->priv->bus, TRUE);
   }
 
   while (started) {
