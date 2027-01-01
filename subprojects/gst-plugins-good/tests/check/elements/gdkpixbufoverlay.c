@@ -36,7 +36,7 @@ GST_START_TEST (test_simple_overlay)
   overlay = gst_element_factory_make ("gdkpixbufoverlay", NULL);
   fail_unless (overlay != NULL);
 
-#define IMAGE_PATH GST_TEST_FILES_PATH G_DIR_SEPARATOR_S "image.jpg"
+#define IMAGE_PATH GST_TEST_FILES_PATH G_DIR_SEPARATOR_S "image.png"
   g_object_set (overlay, "location", IMAGE_PATH, NULL);
 
   sink = gst_element_factory_make ("fakesink", NULL);
