@@ -125,6 +125,13 @@ extern HMODULE _priv_gst_dll_handle;
 #include <dlfcn.h>
 #endif
 
+/* PLUGINDIRS, which a build can define: where the system's plugins are, a list
+ * in which an element can have `*' for a component, instead of the directory
+ * beside libgstreamer */
+#ifdef PLUGINDIRS
+#include <glob.h>
+#endif
+
 /* Use a toolchain-dependent suffix on Windows */
 #ifdef G_OS_WIN32
 # ifdef _MSC_VER
@@ -1857,7 +1864,12 @@ scan_and_update_registry (GstRegistry * default_registry,
   if (plugin_path == NULL)
     plugin_path = g_getenv ("GST_PLUGIN_SYSTEM_PATH");
   if (plugin_path == NULL) {
-    char *home_plugins, *relocated_libgstreamer, *system_plugindir;
+    char *home_plugins;
+#ifdef PLUGINDIRS
+    glob_t dirs;
+#else
+    char *relocated_libgstreamer, *system_plugindir;
+#endif
 
     GST_DEBUG ("GST_PLUGIN_SYSTEM_PATH not set");
 
@@ -1870,6 +1882,17 @@ scan_and_update_registry (GstRegistry * default_registry,
     changed |= gst_registry_scan_path_internal (&context, home_plugins);
     g_free (home_plugins);
 
+#ifdef PLUGINDIRS
+    /* every directory that the build's list stands for */
+    GST_DEBUG ("using plugin dirs %s", PLUGINDIRS);
+    if (glob (PLUGINDIRS, GLOB_PATHS | GLOB_ONLYDIR, NULL, &dirs) == 0) {
+      size_t i;
+
+      for (i = 0; i < dirs.gl_pathc; i++)
+        changed |= gst_registry_scan_path_internal (&context, dirs.gl_pathv[i]);
+      globfree (&dirs);
+    }
+#else
     /* add the main (installed) library path */
 
     relocated_libgstreamer = priv_gst_get_relocated_libgstreamer ();
@@ -1887,6 +1910,7 @@ scan_and_update_registry (GstRegistry * default_registry,
 
     g_clear_pointer (&system_plugindir, g_free);
     g_clear_pointer (&relocated_libgstreamer, g_free);
+#endif
   } else {
     gchar **list;
     gint i;

@@ -83,6 +83,13 @@
 #endif
 #include <glib/gstdio.h>
 
+/* PRESETDIRS, which a build can define: where the system's presets are, a list
+ * in which an element can have `*' for a component, instead of GStreamer's own
+ * directory */
+#ifdef PRESETDIRS
+#include <glob.h>
+#endif
+
 #ifdef G_OS_WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -184,6 +191,22 @@ preset_get_paths (GstPreset * preset, const gchar ** preset_user_path,
   if (preset_system_path) {
     /* preset system path requested, see if we have it cached in the qdata */
     if (!(preset_path = g_type_get_qdata (type, preset_system_path_quark))) {
+#ifdef PRESETDIRS
+      /* the first that the build's list, in which an element can have `*' for
+       * a component, has for the element; none: a name that isn't there */
+      gchar *pattern = g_strdup_printf ("%s" G_DIR_SEPARATOR_S "%s.prs",
+          PRESETDIRS, element_name);
+      glob_t files;
+
+      if (glob (pattern, GLOB_PATHS, NULL, &files) == 0) {
+        preset_path = g_strdup (files.gl_pathv[0]);
+        globfree (&files);
+        g_free (pattern);
+      } else {
+        preset_path = pattern;
+      }
+      GST_INFO_OBJECT (preset, "system_preset_path: '%s'", preset_path);
+#else
       gchar *preset_dir;
 
       /* system presets in '$GST_DATADIR/gstreamer-1.0/presets/GstAudioPanorama.prs' */
@@ -206,6 +229,7 @@ preset_get_paths (GstPreset * preset, const gchar ** preset_user_path,
       /* create dirs */
       g_mkdir_with_parents (preset_dir, 0755);
       g_free (preset_dir);
+#endif
 
       /* cache the preset path to the type */
       g_type_set_qdata (type, preset_system_path_quark, preset_path);
