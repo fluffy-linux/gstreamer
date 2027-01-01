@@ -78,8 +78,12 @@ open_bz2 (gpointer data)
 {
   void *library = dlopen (BZ2_SONAME, RTLD_NOW);
 
-  if (library == NULL)
+  if (library == NULL) {
+    /* (Said by GLib: GStreamer's own warnings can be left out of a build.) */
+    g_warning ("A track is packed with bzip2, and " BZ2_SONAME
+        " is not installed");
     return NULL;
+  }
 
   bz_init = (__typeof__ (bz_init)) dlsym (library, "BZ2_bzDecompressInit");
   bz_decompress = (__typeof__ (bz_decompress))
@@ -197,7 +201,6 @@ gst_matroska_decompress_data (GstMatroskaTrackEncoding * enc,
     int result;
 
     if (g_once (&once, open_bz2, NULL) == NULL) {
-      GST_WARNING ("bzip2 encoded track, but " BZ2_SONAME " is not installed");
       ret = FALSE;
       goto out;
     }
