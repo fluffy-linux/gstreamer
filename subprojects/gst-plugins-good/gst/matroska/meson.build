@@ -40,6 +40,7 @@ if get_option('matroska').disabled()
 endif
 
 bz2_dep = cc.find_library('bz2', required : get_option('bz2'))
+# (It is opened when it is wanted, not linked.)
 cdata.set('HAVE_BZ2', bz2_dep.found() and cc.has_header('bzlib.h'))
 
 gstmatroska = library('gstmatroska',
@@ -49,7 +50,7 @@ gstmatroska = library('gstmatroska',
   include_directories : [configinc],
   dependencies : [gstpbutils_dep, gstaudio_dep, gstriff_dep,
                   gstvideo_dep, gsttag_dep, gstbase_dep,
-                  gst_dep, zlib_dep, bz2_dep, libm],
+                  gst_dep, zlib_dep, libm],
   install : true,
   install_dir : plugins_install_dir,
 )

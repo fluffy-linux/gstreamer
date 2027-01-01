@@ -35,6 +35,7 @@
 
 #ifdef HAVE_BZ2
 #include <bzlib.h>
+#include <dlfcn.h>
 #endif
 
 #include <gst/tag/tag.h>
@@ -49,6 +50,45 @@
 
 GST_DEBUG_CATEGORY (matroskareadcommon_debug);
 #define GST_CAT_DEFAULT matroskareadcommon_debug
+
+#ifdef HAVE_BZ2
+/* libbz2, which few films want, is opened by the first that does. */
+#define BZ2_SONAME "libbz2.so.1.0"
+
+/* What may be opened, said to who reads the library without running it:
+ * https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define DLOPEN_NOTE \
+  "[{\"feature\":\"bz2\",\"description\":\"films with tracks packed by bzip2\"," \
+  "\"priority\":\"suggested\",\"soname\":[\"" BZ2_SONAME "\"]}]"
+static const struct
+{
+  guint32 namesz, descsz, type;
+  char name[4];
+  _Alignas (4) char desc[sizeof DLOPEN_NOTE];
+} dlopen_note __attribute__((used, section (".note.dlopen"), aligned (4))) = {
+  4, sizeof DLOPEN_NOTE, 0x407c0c0a, "FDO", DLOPEN_NOTE
+};
+
+static __typeof__ (&BZ2_bzDecompressInit) bz_init;
+static __typeof__ (&BZ2_bzDecompress) bz_decompress;
+static __typeof__ (&BZ2_bzDecompressEnd) bz_end;
+
+static gpointer
+open_bz2 (gpointer data)
+{
+  void *library = dlopen (BZ2_SONAME, RTLD_NOW);
+
+  if (library == NULL)
+    return NULL;
+
+  bz_init = (__typeof__ (bz_init)) dlsym (library, "BZ2_bzDecompressInit");
+  bz_decompress = (__typeof__ (bz_decompress))
+      dlsym (library, "BZ2_bzDecompress");
+  bz_end = (__typeof__ (bz_end)) dlsym (library, "BZ2_bzDecompressEnd");
+
+  return library;
+}
+#endif
 
 #define DEBUG_ELEMENT_START(common, ebml, element) \
     GST_DEBUG_OBJECT (common->sinkpad, "Parsing " element " element at offset %" \
@@ -152,14 +192,21 @@ gst_matroska_decompress_data (GstMatroskaTrackEncoding * enc,
   } else if (algo == GST_MATROSKA_TRACK_COMPRESSION_ALGORITHM_BZLIB) {
 #ifdef HAVE_BZ2
     /* bzip2 encoded data */
+    static GOnce once = G_ONCE_INIT;
     bz_stream bzstream;
     int result;
+
+    if (g_once (&once, open_bz2, NULL) == NULL) {
+      GST_WARNING ("bzip2 encoded track, but " BZ2_SONAME " is not installed");
+      ret = FALSE;
+      goto out;
+    }
 
     bzstream.bzalloc = NULL;
     bzstream.bzfree = NULL;
     bzstream.opaque = NULL;
 
-    if (BZ2_bzDecompressInit (&bzstream, 0, 0) != BZ_OK) {
+    if (bz_init (&bzstream, 0, 0) != BZ_OK) {
       GST_WARNING ("bzip2 initialization failed.");
       ret = FALSE;
       goto out;
@@ -173,7 +220,7 @@ gst_matroska_decompress_data (GstMatroskaTrackEncoding * enc,
     bzstream.next_out = (char *) new_data;
 
     do {
-      result = BZ2_bzDecompress (&bzstream);
+      result = bz_decompress (&bzstream);
       if (result == BZ_STREAM_END) {
         break;
       } else if (result != BZ_OK) {
@@ -207,7 +254,7 @@ gst_matroska_decompress_data (GstMatroskaTrackEncoding * enc,
       new_size =
           ((guint64) bzstream.total_out_hi32 << 32) + bzstream.total_out_lo32;
     }
-    BZ2_bzDecompressEnd (&bzstream);
+    bz_end (&bzstream);
 
 #else
     GST_WARNING ("bzip2 encoded tracks not supported.");
