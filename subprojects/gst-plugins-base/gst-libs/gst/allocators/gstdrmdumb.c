@@ -42,6 +42,7 @@
  */
 
 #ifdef HAVE_LIBDRM
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -54,6 +55,62 @@
 
 #define GST_CAT_DEFAULT drmdumballocator_debug
 GST_DEBUG_CATEGORY_STATIC (GST_CAT_DEFAULT);
+
+#ifdef HAVE_LIBDRM
+/* libdrm is opened by who first makes an allocator, so that everything else
+ * that uses this library, such as any plugin for video, can do without. */
+#define LIBDRM_SONAME "libdrm.so.2"
+
+/* What may be opened, said to who reads the library without running it:
+ * https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define DLOPEN_NOTE \
+  "[{\"feature\":\"drm\",\"description\":\"dumb buffers of a graphics card\"," \
+  "\"priority\":\"suggested\",\"soname\":[\"" LIBDRM_SONAME "\"]}]"
+static const struct
+{
+  guint32 namesz, descsz, type;
+  char name[4];
+  _Alignas (4) char desc[sizeof DLOPEN_NOTE];
+} dlopen_note __attribute__((used, section (".note.dlopen"), aligned (4))) = {
+  4, sizeof DLOPEN_NOTE, 0x407c0c0a, "FDO", DLOPEN_NOTE
+};
+
+static __typeof__ (&drmGetCap) get_cap;
+static __typeof__ (&drmGetDeviceNameFromFd2) get_device_name;
+static __typeof__ (&drmIoctl) drm_ioctl;
+static __typeof__ (&drmPrimeHandleToFD) prime_handle_to_fd;
+
+static gpointer
+open_libdrm (gpointer data)
+{
+  void *library = dlopen (LIBDRM_SONAME, RTLD_NOW);
+
+  if (library == NULL)
+    return NULL;
+
+  get_cap = (__typeof__ (get_cap)) dlsym (library, "drmGetCap");
+  get_device_name = (__typeof__ (get_device_name))
+      dlsym (library, "drmGetDeviceNameFromFd2");
+  drm_ioctl = (__typeof__ (drm_ioctl)) dlsym (library, "drmIoctl");
+  prime_handle_to_fd = (__typeof__ (prime_handle_to_fd))
+      dlsym (library, "drmPrimeHandleToFD");
+
+  return library;
+}
+
+static gboolean
+have_libdrm (void)
+{
+  static GOnce once = G_ONCE_INIT;
+
+  if (g_once (&once, open_libdrm, NULL) == NULL) {
+    GST_WARNING (LIBDRM_SONAME " is not installed");
+    return FALSE;
+  }
+
+  return TRUE;
+}
+#endif
 
 #define GST_DRM_DUMB_MEMORY_TYPE "DRMDumbMemory"
 
@@ -151,7 +208,7 @@ gst_drm_dumb_memory_export_dmabuf (GstMemory * mem)
   gint ret;
   gint prime_fd;
 
-  ret = drmPrimeHandleToFD (alloc->drm_fd, drmmem->handle,
+  ret = prime_handle_to_fd (alloc->drm_fd, drmmem->handle,
       DRM_CLOEXEC | DRM_RDWR, &prime_fd);
   if (ret)
     goto export_fd_failed;
@@ -297,8 +354,8 @@ gst_drm_dumb_allocator_set_fd (GstDRMDumbAllocator * alloc, gint fd)
   g_assert (alloc->drm_fd == -1);
   g_assert (alloc->drm_device_path == NULL);
 
-  if (fd >= 0) {
-    alloc->drm_device_path = drmGetDeviceNameFromFd2 (fd);
+  if (fd >= 0 && have_libdrm ()) {
+    alloc->drm_device_path = get_device_name (fd);
     if (!alloc->drm_device_path) {
       GST_WARNING_OBJECT (alloc, "Failed to verify DRM fd.");
       return;
@@ -334,7 +391,7 @@ gst_drm_dumb_allocator_memory_reset (GstDRMDumbAllocator * alloc,
 
   arg.handle = mem->handle;
 
-  err = drmIoctl (alloc->drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &arg);
+  err = drm_ioctl (alloc->drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &arg);
   if (err)
     GST_WARNING_OBJECT (alloc,
         "Failed to destroy dumb buffer object: %s %d",
@@ -364,7 +421,7 @@ gst_drm_dumb_allocator_memory_create (GstDRMDumbAllocator * alloc,
   arg.width = width;
   arg.height = gst_drm_height_from_drm (drm_fourcc, height);
 
-  ret = drmIoctl (alloc->drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &arg);
+  ret = drm_ioctl (alloc->drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &arg);
   if (ret)
     goto create_failed;
 
@@ -529,7 +586,7 @@ gst_drm_dumb_memory_map (GstMemory * mem, gsize maxsize, GstMapFlags flags)
 
   arg.handle = drmmem->handle;
 
-  err = drmIoctl (alloc->drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &arg);
+  err = drm_ioctl (alloc->drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &arg);
   if (err) {
     GST_ERROR_OBJECT (alloc, "Failed to get offset of buffer object: %s %d",
         g_strerror (errno), errno);
@@ -601,10 +658,13 @@ check_cap (GstDRMDumbAllocator * alloc)
   if (!alloc)
     return FALSE;
 
+  if (!have_libdrm ())
+    return FALSE;
+
   if (!check_drm_fd (alloc))
     return FALSE;
 
-  ret = drmGetCap (alloc->drm_fd, DRM_CAP_DUMB_BUFFER, &has_dumb);
+  ret = get_cap (alloc->drm_fd, DRM_CAP_DUMB_BUFFER, &has_dumb);
   if (ret)
     GST_WARNING_OBJECT (alloc, "could not get dumb buffer capability");
 
@@ -744,7 +804,7 @@ gst_drm_dumb_allocator_has_prime_export (GstAllocator * base_alloc)
   if (!check_drm_fd (alloc))
     return FALSE;
 
-  ret = drmGetCap (alloc->drm_fd, DRM_CAP_PRIME, &has_prime);
+  ret = get_cap (alloc->drm_fd, DRM_CAP_PRIME, &has_prime);
   if (ret)
     GST_WARNING_OBJECT (alloc, "could not get prime capability");
 

@@ -59,12 +59,13 @@ gstallocators = library('gstallocators-@0@'.format(api_version),
   soversion : soversion,
   darwin_versions : osxversion,
   install : true,
-  dependencies : [libdrm_dep, gst_dep],
+  # (libdrm is opened when it is wanted.)
+  dependencies : [libdrm_dep.partial_dependency(compile_args : true, includes : true), gst_dep],
 )
 
 pkg_name = 'gstreamer-allocators-1.0'
 pkgconfig.generate(gstallocators,
-  libraries : [libdrm_dep, gst_dep],
+  libraries : [gst_dep],
   variables : pkgconfig_variables,
   subdirs : pkgconfig_subdirs,
   name : pkg_name,
