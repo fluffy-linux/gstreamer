@@ -46,6 +46,20 @@ GST_DEBUG_CATEGORY (gst_soup_debug);
 #define LIBSOUP_2_SONAME "libsoup-2.4.so.1"
 #endif
 
+/* What may be opened, said to who reads the library without running it:
+ * https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define DLOPEN_NOTE \
+  "[{\"feature\":\"soup\",\"description\":\"http\"," \
+  "\"priority\":\"required\",\"soname\":[\"" LIBSOUP_3_SONAME "\"]}]"
+static const struct
+{
+  guint32 namesz, descsz, type;
+  char name[4];
+  _Alignas (4) char desc[sizeof DLOPEN_NOTE];
+} dlopen_note __attribute__((used, section (".note.dlopen"), aligned (4))) = {
+  4, sizeof DLOPEN_NOTE, 0x407c0c0a, "FDO", DLOPEN_NOTE
+};
+
 #define LOAD_SYMBOL(name) G_STMT_START {                                \
     gpointer sym = NULL;                                                \
     if (!(sym = dlsym (handle, G_STRINGIFY (name)))) {                  \
