@@ -624,13 +624,13 @@ result_cb (GstInstallPluginsReturn result, gpointer user_data)
 }
 
 #define SCRIPT_NO_XID \
-    "#!/bin/sh\n"                                  \
+    "#!/sw/bash/bin/sh\n"                             \
     "if test x$1 != xdetail1; then exit 21; fi;\n" \
     "if test x$2 != xdetail2; then exit 22; fi;\n" \
     "exit 1\n"
 
 #define SCRIPT_WITH_XID \
-    "#!/bin/sh\n"                                  \
+    "#!/sw/bash/bin/sh\n"                             \
     "if test x$1 != 'x--transient-for=42'; then exit 21; fi;\n"      \
     "if test x$2 != xdetail1; then exit 22; fi;\n" \
     "if test x$3 != xdetail2; then exit 23; fi;\n" \
