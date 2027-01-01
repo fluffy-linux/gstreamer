@@ -194,7 +194,7 @@ preset_get_paths (GstPreset * preset, const gchar ** preset_user_path,
 #ifdef PRESETDIRS
       /* the first that the build's list, in which an element can have `*' for
        * a component, has for the element; none: a name that isn't there */
-      gchar *pattern = g_strdup_printf ("%s" G_DIR_SEPARATOR_S "%s.prs",
+      gchar *pattern = g_strdup_printf ("{%s}" G_DIR_SEPARATOR_S "%s.prs",
           PRESETDIRS, element_name);
       glob_t files;
 
