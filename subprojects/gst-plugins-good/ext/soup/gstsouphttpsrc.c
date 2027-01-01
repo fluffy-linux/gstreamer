@@ -2035,6 +2035,10 @@ gst_soup_http_src_send_message (GstSoupHTTPSrc * src)
   if (!src->input_stream) {
     GST_DEBUG_OBJECT (src, "Didn't get an input stream: %s",
         msrc.error->message);
+    /* (A HEAD request only asks what the server can do.) */
+    if (_soup_message_get_method (src->msg) != SOUP_METHOD_HEAD)
+      GST_ELEMENT_ERROR (src, RESOURCE, OPEN_READ,
+          ("%s", msrc.error->message), ("URL: %s", src->location));
     ret = GST_FLOW_ERROR;
     goto done;
   }
