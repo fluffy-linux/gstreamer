@@ -113,6 +113,8 @@ G_GNUC_INTERNAL  gboolean _priv_plugin_deps_env_vars_changed (GstPlugin * plugin
 
 G_GNUC_INTERNAL  gboolean _priv_plugin_deps_files_changed (GstPlugin * plugin);
 
+G_GNUC_INTERNAL  time_t   _priv_gst_plugin_file_time (const gchar * filename, time_t mtime);
+
 /* init functions called from gst_init(). */
 G_GNUC_INTERNAL  void  _priv_gst_mini_object_initialize (void);
 G_GNUC_INTERNAL  void  _priv_gst_memory_initialize (void);

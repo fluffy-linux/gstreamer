@@ -1366,6 +1366,9 @@ gst_registry_scan_path_level (GstRegistryScanContext * context,
       continue;
     }
 
+    file_status.st_mtime =
+        _priv_gst_plugin_file_time (filename, file_status.st_mtime);
+
     /* plug-ins are considered unique by basename; if the given name
      * was already seen by the registry, we ignore it */
     plugin = gst_registry_lookup_bn (context->registry, dirent);

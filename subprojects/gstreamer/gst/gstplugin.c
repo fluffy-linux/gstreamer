@@ -78,6 +78,42 @@
 
 #define GST_CAT_DEFAULT GST_CAT_PLUGIN_LOADING
 
+/* _priv_gst_plugin_file_time:
+ *
+ * The time by which the registry cache knows a version of a plugin's file:
+ * @mtime, or a checksum where the file has no time of its own.  The files of an
+ * image that is built reproducibly have the same time in every version, 0 or 1
+ * (SOURCE_DATE_EPOCH), and often the same size, which goes in steps.
+ */
+time_t
+_priv_gst_plugin_file_time (const gchar * filename, time_t mtime)
+{
+  GMappedFile *file;
+  const gchar *data;
+  gsize size;
+  guint64 sum = 0, word;
+
+  if (mtime > 1)
+    return mtime;
+
+  file = g_mapped_file_new (filename, FALSE, NULL);
+  if (file == NULL)
+    return mtime;
+
+  data = g_mapped_file_get_contents (file);
+  size = g_mapped_file_get_length (file);
+  for (; size >= sizeof (word); data += sizeof (word), size -= sizeof (word)) {
+    memcpy (&word, data, sizeof (word));
+    sum = (sum ^ word) * G_GUINT64_CONSTANT (0x100000001b3);
+    sum ^= sum >> 32;
+  }
+  for (; size > 0; data++, size--)
+    sum = (sum ^ (guchar) * data) * G_GUINT64_CONSTANT (0x100000001b3);
+  g_mapped_file_unref (file);
+
+  return sum;
+}
+
 static guint _num_static_plugins;       /* 0    */
 static GstPluginDesc *_static_plugins;  /* NULL */
 static gboolean _gst_plugin_inited;
@@ -936,7 +972,8 @@ _priv_gst_plugin_load_file_for_registry (const gchar * filename,
 
   if (new_plugin) {
     plugin = g_object_new (GST_TYPE_PLUGIN, NULL);
-    plugin->file_mtime = file_status.st_mtime;
+    plugin->file_mtime =
+        _priv_gst_plugin_file_time (filename, file_status.st_mtime);
     plugin->file_size = file_status.st_size;
     plugin->filename = g_strdup (filename);
     plugin->basename = g_path_get_basename (filename);

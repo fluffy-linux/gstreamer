@@ -447,7 +447,8 @@ priv_gst_registry_binary_write_cache (GstRegistry * registry, GList * plugins,
       GStatBuf statbuf;
 
       if (g_stat (plugin->filename, &statbuf) < 0 ||
-          plugin->file_mtime != statbuf.st_mtime ||
+          plugin->file_mtime !=
+          _priv_gst_plugin_file_time (plugin->filename, statbuf.st_mtime) ||
           plugin->file_size != statbuf.st_size)
         continue;
     }
