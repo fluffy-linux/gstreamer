@@ -45,6 +45,8 @@
 #define RELEASE_TEST_SWITCH_INTERVAL 25000      /* useconds */
 #define RELINK_INTERVAL 30000   /* useconds */
 
+static gint buffers_made = 0;   /* by both threads */
+
 static gpointer
 push_buffers (GstAppSrc * src)
 {
@@ -53,7 +55,6 @@ push_buffers (GstAppSrc * src)
   gint id;
   GstBuffer *buffer;
   char *data;
-  GstClockTime pts = 0;
   GstStateChangeReturn state_change_ret;
   GstState state;
 
@@ -84,12 +85,14 @@ push_buffers (GstAppSrc * src)
     data = g_new (char, 1);
     *data = (char) id;
     buffer = gst_buffer_new_wrapped (data, 1);
-    GST_BUFFER_PTS (buffer) = pts;
+    /* One count for both threads.  If each had its own, the selector would drop
+     * all buffers of the thread that gets less of the processor, as they would
+     * go backwards. */
+    GST_BUFFER_PTS (buffer) =
+        (GstClockTime) g_atomic_int_add (&buffers_made, 1) * BUFFER_INTERVAL;
 
     if (gst_app_src_push_buffer (src, buffer) == GST_FLOW_OK)
       GST_DEBUG_OBJECT (src, "Pushed buffer to src %d", id);
-
-    pts += (GstClockTime) BUFFER_INTERVAL;
   }
 
   gst_object_unref (src);
